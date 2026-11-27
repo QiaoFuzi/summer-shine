@@ -108,9 +108,10 @@ npm run start
 
 ### R6 · 版本历史与搜索
 
-- 标题、正文或图标每次变更都会自动保存快照；恢复版本时也会先快照当前状态，因此恢复可被再次撤销。
+- 编辑会先写入正文，再按节流策略保存快照：距上次快照超过 60 秒、累计变化 ≥ 500 字，或标题/图标变化时创建；手动保存、Ctrl/⌘ + S、切走页面会强制快照。恢复版本时也会先快照当前状态，因此恢复可被再次撤销。
 - 每篇文档最多保留最近 50 个版本；文档锁定时仍可查看版本历史，但不能恢复。
-- 文档库按标题 + 正文搜索，多个关键词按 AND 匹配，最多 8 个词；命中词高亮并显示上下文摘要。未审批/冻结账号不启用搜索。
+- 文档库按标题 + 正文搜索，多个关键词按 AND 匹配，最多 8 个词；关键字通过 SQLite FTS5 trigram 索引 + `LIKE` 子串匹配，并继续套用权限过滤。命中词高亮并显示上下文摘要。未审批/冻结账号不启用搜索。
+- 列表页使用写入时预计算的纯文本 `summary`，每页 24 篇，支持 `?page=` 翻页；不再为卡片读取全文。
 
 ### R7 · 匿名分享与访问存档
 
@@ -124,8 +125,9 @@ npm run start
 
 - 单篇文档导出；整集导出时自动附封面、目录与页码，并带上中文字体。
 - 服务端校验文档/文档集权限；未审批或冻结账号仅能导出全站公开文档。
-- 正文中的本站图片直接读取服务器文件，网络图片由服务端抓取并转为内联 base64；无法读取的图片不会阻断导出。
-- 使用无头 Chromium 生成，路径可用 `CHROME_PATH` 覆盖。
+- 正文中的本站图片直接读取服务器文件，网络图片并发抓取（最多 4 路）并去重后转为内联 base64；无法读取的图片不会阻断导出。
+- 使用共享的无头 Chromium（渲染串行排队）生成，路径可用 `CHROME_PATH` 覆盖。
+- 响应带 `ETag` 与 `private, max-age=300`；内容按文档/文档集版本号缓存，重复导出直接返回缓存或 304。
 
 ### R9 · 字体与缩放偏好
 
@@ -216,15 +218,15 @@ lib/
 | PATCH | `/api/admin/users/[id]` | body `{ "status": "active"\|"rejected" }` 或 `{ "frozen": true\|false }`，两者互斥 |
 | POST | `/api/admin/users/[id]/reset-password` | 系统管理员强制重置密码（body `{ "password" }`） |
 | POST | `/api/documents` | 新建文档（可指定 `collection_id`） |
-| PATCH / DELETE | `/api/documents/[id]` | 编辑正文 / 删除文档（编辑自动存版本；删除仅所有者；锁定均禁止） |
+| PATCH / DELETE | `/api/documents/[id]` | 编辑正文 / 删除文档（自动保存按策略存版本，`forceVersion: true` 强制快照；删除仅所有者；锁定均禁止） |
 | GET | `/api/documents/[id]/versions` | 查看版本历史（锁定期间仍可查看） |
 | POST | `/api/documents/[id]/versions/[versionId]` | 恢复版本（旧状态先存新版本；锁定禁止） |
 | POST | `/api/documents/[id]/lock` | 锁定 / 解锁，body `{ "locked": true\|false }`（仅所有者或系统管理员） |
 | POST | `/api/collections` | 新建文档集 |
 | PATCH / DELETE | `/api/collections/[id]` | 修改 / 删除文档集（仅所有者；删除不删文档） |
 | POST | `/api/collections/[id]/import` | 批量导入 Markdown（`multipart/form-data`，字段 `files`） |
-| GET | `/api/export/document/[id]` | 导出单篇 PDF |
-| GET | `/api/export/collection/[id]` | 导出整集 PDF |
+| GET | `/api/export/document/[id]` | 导出单篇 PDF（支持 `If-None-Match` 条件请求） |
+| GET | `/api/export/collection/[id]` | 导出整集 PDF（支持 `If-None-Match` 条件请求） |
 | POST | `/api/uploads` | 上传图片（`multipart/form-data`，字段 `file`） |
 | GET | `/api/uploads/[name]` | 读取已上传图片（文件名白名单） |
 | GET / POST | `/api/documents/[id]/shares` | 查看 / 创建分享（仅所有者） |
@@ -241,6 +243,17 @@ lib/
 | GET / POST | `/api/circles/[id]/requests` | 查看待审批申请 / 提交入圈申请 |
 | PATCH | `/api/circles/[id]/requests/[requestId]` | 通过或拒绝申请（所有者/管理员） |
 | DELETE | `/api/circles/[id]/requests/[requestId]` | 申请人撤回自己的待审批申请 |
+
+---
+
+## 性能实现
+
+- 文档列表查询不再读取 `content`，改为读取写入时生成的 `summary`；`LIMIT/OFFSET` 分页在 SQL 完成，统计子查询改为一次性聚合。
+- 搜索使用 FTS5 trigram 虚拟表与触发器自动同步索引；权限条件仍与列表一致，FTS 结果不会绕过文档/文档集/圈子可见范围。
+- 编辑器输入框保持即时响应，预览使用 `useDeferredValue` + `React.memo`，代码高亮只注册常用语言；光标对齐按帧节流并缓存块位置。
+- PDF 使用单实例 Chromium + 串行队列，图片内联并发且去重，按内容版本缓存并支持条件请求。
+- 密码哈希/校验改为异步 bcrypt；同一请求内 `getCurrentUser()` 使用 React `cache` 去重，并定期清理过期会话。
+- 常用列表/权限字段建复合索引；圈子发现搜索下推到 SQL 并限制返回条数。
 
 ---
 
@@ -274,3 +287,4 @@ npm run start       # 启动生产服务
 4. 建圈子并关联一篇文档，成员解散应被拒绝；所有者输入圈名确认解散后，成员关系清除但文档仍保留。
 5. 管理员锁定他人文档，确认编辑/删除/恢复均被拦截，解锁后恢复。
 6. 重启服务两次，确认默认文档库仍只有 1 个文档集和 2 篇指南文档，Markdown 示例中的表格与代码块正常渲染。
+7. 搜索「语法」确认 FTS5 结果；导出同一 PDF 两次并带上 `ETag` 确认第二次返回 304；连续小幅编辑确认版本不会每次都新增。

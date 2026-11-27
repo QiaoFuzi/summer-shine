@@ -27,7 +27,7 @@ export async function POST(request: Request) {
     return Response.json({ error: '该邮箱已被注册' }, { status: 409 });
   }
 
-  const userId = createUser({ email, passwordHash: hashPassword(password), name });
+  const userId = createUser({ email, passwordHash: await hashPassword(password), name });
   const token = createSession(userId);
   logActivity(userId, '注册账号', 'user', userId, name);
 

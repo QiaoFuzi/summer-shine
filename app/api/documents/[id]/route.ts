@@ -42,6 +42,7 @@ export async function PATCH(request: Request, { params }: Params) {
     visibility?: string;
     circle_id?: number | null;
     collection_id?: number | null;
+    forceVersion?: boolean;
   };
   try {
     body = await request.json();
@@ -119,7 +120,9 @@ export async function PATCH(request: Request, { params }: Params) {
     (patch.title !== undefined && patch.title !== doc.title) ||
     (patch.content !== undefined && patch.content !== doc.content) ||
     (patch.icon !== undefined && patch.icon !== doc.icon);
-  updateDocWithVersion(doc, patch, snapshot, user.id, user.name);
+  updateDocWithVersion(doc, patch, snapshot, user.id, user.name, {
+    force: body.forceVersion === true,
+  });
   logActivity(user.id, '更新文档', 'document', id, patch.title ?? doc.title);
   return Response.json({ ok: true });
 }

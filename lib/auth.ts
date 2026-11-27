@@ -1,3 +1,4 @@
+import { cache } from 'react';
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { randomBytes } from 'node:crypto';
@@ -8,15 +9,21 @@ import type { User } from './types';
 export const SESSION_COOKIE = 'wiki_session';
 export const SESSION_DAYS = 30;
 
-export function hashPassword(plain: string) {
-  return bcrypt.hashSync(plain, 10);
+export async function hashPassword(plain: string) {
+  return bcrypt.hash(plain, 10);
 }
 
-export function verifyPassword(plain: string, hash: string) {
-  return bcrypt.compareSync(plain, hash);
+export async function verifyPassword(plain: string, hash: string) {
+  return bcrypt.compare(plain, hash);
 }
+
+let sessionWrites = 0;
 
 export function createSession(userId: number) {
+  // Cheap opportunistic cleanup; avoids an unbounded sessions table.
+  if (++sessionWrites % 100 === 0) {
+    db.prepare("DELETE FROM sessions WHERE expires_at <= datetime('now')").run();
+  }
   const token = randomBytes(32).toString('hex');
   db.prepare(
     'INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, ?)',
@@ -28,7 +35,8 @@ export function destroySession(token: string | undefined) {
   if (token) db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
 }
 
-export async function getCurrentUser(): Promise<User | null> {
+/** Memoized per request: layout, page and API work often ask more than once. */
+export const getCurrentUser = cache(async (): Promise<User | null> => {
   const store = await cookies();
   const token = store.get(SESSION_COOKIE)?.value;
   if (!token) return null;
@@ -40,7 +48,7 @@ export async function getCurrentUser(): Promise<User | null> {
     )
     .get(token) as User | undefined;
   return user ?? null;
-}
+});
 
 /**
  * Use in protected server components. Next renders layouts and pages in

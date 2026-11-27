@@ -2,6 +2,7 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { seedDatabase, seedSystemLibrary } from './seed';
+import { stripMarkdown } from './search';
 
 const globalForDb = globalThis as unknown as { wikiDb?: Database.Database };
 
@@ -84,6 +85,7 @@ function createDb() {
       ON circle_join_requests(circle_id, user_id) WHERE status = 'pending';
     CREATE INDEX IF NOT EXISTS idx_join_requests_circle ON circle_join_requests(circle_id, status);
     CREATE INDEX IF NOT EXISTS idx_join_requests_user ON circle_join_requests(user_id, status);
+    CREATE INDEX IF NOT EXISTS idx_circle_members_user_circle ON circle_members(user_id, circle_id);
 
     CREATE TABLE IF NOT EXISTS collections (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -97,6 +99,7 @@ function createDb() {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
     CREATE INDEX IF NOT EXISTS idx_collections_owner ON collections(owner_id);
+    CREATE INDEX IF NOT EXISTS idx_collections_visibility ON collections(visibility);
 
     CREATE TABLE IF NOT EXISTS documents (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -115,6 +118,10 @@ function createDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_documents_owner ON documents(owner_id);
     CREATE INDEX IF NOT EXISTS idx_documents_circle ON documents(circle_id);
+    CREATE INDEX IF NOT EXISTS idx_documents_updated ON documents(updated_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_documents_owner_updated ON documents(owner_id, updated_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_documents_collection_updated ON documents(collection_id, updated_at DESC, id DESC);
+    CREATE INDEX IF NOT EXISTS idx_documents_visibility_updated ON documents(visibility, updated_at DESC, id DESC);
 
     CREATE TABLE IF NOT EXISTS document_versions (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -141,6 +148,7 @@ function createDb() {
     );
     CREATE INDEX IF NOT EXISTS idx_shares_token ON shares(token);
     CREATE INDEX IF NOT EXISTS idx_shares_doc ON shares(document_id);
+    CREATE INDEX IF NOT EXISTS idx_shares_active ON shares(document_id, revoked_at, expires_at);
 
     CREATE TABLE IF NOT EXISTS share_views (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -167,6 +175,24 @@ function createDb() {
       key TEXT PRIMARY KEY,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    -- Trigram FTS supports substring search (including short Chinese phrases).
+    -- External content avoids storing a second copy of every document body.
+    CREATE VIRTUAL TABLE IF NOT EXISTS documents_fts USING fts5(
+      title, content, content='documents', content_rowid='id', tokenize='trigram'
+    );
+    CREATE TRIGGER IF NOT EXISTS documents_fts_insert AFTER INSERT ON documents BEGIN
+      INSERT INTO documents_fts(rowid, title, content) VALUES (new.id, new.title, new.content);
+    END;
+    CREATE TRIGGER IF NOT EXISTS documents_fts_delete AFTER DELETE ON documents BEGIN
+      INSERT INTO documents_fts(documents_fts, rowid, title, content)
+      VALUES ('delete', old.id, old.title, old.content);
+    END;
+    CREATE TRIGGER IF NOT EXISTS documents_fts_update AFTER UPDATE OF title, content ON documents BEGIN
+      INSERT INTO documents_fts(documents_fts, rowid, title, content)
+      VALUES ('delete', old.id, old.title, old.content);
+      INSERT INTO documents_fts(rowid, title, content) VALUES (new.id, new.title, new.content);
+    END;
   `);
 
   // Databases created before document collections existed need this column.
@@ -189,6 +215,11 @@ function createDb() {
     instance.exec(
       'ALTER TABLE documents ADD COLUMN locked_by INTEGER REFERENCES users(id) ON DELETE SET NULL',
     );
+  }
+
+  // List pages need a short plain-text excerpt, not the full Markdown body.
+  if (!documentColumns.some((column) => column.name === 'summary')) {
+    instance.exec("ALTER TABLE documents ADD COLUMN summary TEXT NOT NULL DEFAULT ''");
   }
 
   // Older databases predate account approval and system administrators.
@@ -230,6 +261,20 @@ function createDb() {
     if (count.n === 0) seedDatabase(instance);
     // Also fills existing installations; the marker keeps it a one-time setup.
     seedSystemLibrary(instance);
+
+    // One-time backfill for databases created before summary/FTS existed.
+    const missingSummary = instance
+      .prepare("SELECT id, content FROM documents WHERE summary = '' AND content <> ''")
+      .all() as { id: number; content: string }[];
+    const updateSummary = instance.prepare('UPDATE documents SET summary = ? WHERE id = ?');
+    for (const doc of missingSummary) {
+      updateSummary.run(stripMarkdown(doc.content).slice(0, 300), doc.id);
+    }
+    instance.exec(
+      `INSERT INTO documents_fts(rowid, title, content)
+       SELECT d.id, d.title, d.content FROM documents d
+       WHERE NOT EXISTS (SELECT 1 FROM documents_fts f WHERE f.rowid = d.id)`,
+    );
   });
   initialize.immediate();
 

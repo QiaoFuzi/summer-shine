@@ -20,14 +20,14 @@ export async function POST(request: Request) {
   }
 
   const user = getUserById(viewer.id);
-  if (!user || !verifyPassword(currentPassword, user.password_hash ?? '')) {
+  if (!user || !(await verifyPassword(currentPassword, user.password_hash ?? ''))) {
     return Response.json({ error: '当前密码不正确' }, { status: 403 });
   }
-  if (verifyPassword(newPassword, user.password_hash ?? '')) {
+  if (await verifyPassword(newPassword, user.password_hash ?? '')) {
     return Response.json({ error: '新密码不能与当前密码相同' }, { status: 400 });
   }
 
-  if (!setUserPassword(user.id, hashPassword(newPassword))) {
+  if (!setUserPassword(user.id, await hashPassword(newPassword))) {
     return Response.json({ error: '修改失败，请重试' }, { status: 400 });
   }
   logActivity(user.id, '修改密码', 'user', user.id, '本人修改密码');

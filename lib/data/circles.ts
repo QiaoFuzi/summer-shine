@@ -142,8 +142,22 @@ export interface DiscoverCircle extends Circle {
   request_id: number | null;
 }
 
-/** All circles with the current user's membership and latest application state. */
-export function listDiscoverCircles(userId: number): DiscoverCircle[] {
+/** Circles visible in discovery, filtered and limited in SQL instead of in JS. */
+export function listDiscoverCircles(userId: number, query = '', limit = 200): DiscoverCircle[] {
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+  const keyword = query.trim().toLowerCase();
+  if (keyword) {
+    const pattern = `%${keyword.replace(/[\\%_]/g, (character) => `\\${character}`)}%`;
+    clauses.push(
+      `(LOWER(c.name) LIKE ? ESCAPE '\\'
+        OR LOWER(COALESCE(c.description, '')) LIKE ? ESCAPE '\\'
+        OR LOWER(u.name) LIKE ? ESCAPE '\\')`,
+    );
+    params.push(pattern, pattern, pattern);
+  }
+  params.push(userId, userId, userId, Math.min(Math.max(Math.trunc(limit), 1), 200));
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   return db
     .prepare(
       `SELECT c.*, u.name AS owner_name, cm.role,
@@ -156,9 +170,11 @@ export function listDiscoverCircles(userId: number): DiscoverCircle[] {
        FROM circles c
        JOIN users u ON u.id = c.owner_id
        LEFT JOIN circle_members cm ON cm.circle_id = c.id AND cm.user_id = ?
-       ORDER BY (cm.user_id IS NOT NULL) DESC, c.created_at DESC, c.id DESC`,
+       ${where}
+       ORDER BY (cm.user_id IS NOT NULL) DESC, c.created_at DESC, c.id DESC
+       LIMIT ?`,
     )
-    .all(userId, userId, userId) as DiscoverCircle[];
+    .all(...params) as DiscoverCircle[];
 }
 
 export type ApplyResult = { ok: true; id: number } | { ok: false; error: string };

@@ -1,14 +1,19 @@
 import { getCurrentUser } from '@/lib/auth';
-import { sqlDate } from '@/lib/db';
 import {
   getCollection,
   getUserById,
   isCircleMember,
-  listDocsInCollection,
-  listPublicDocsInCollection,
+  listFullDocsInCollection,
+  listFullPublicDocsInCollection,
 } from '@/lib/data';
 import { canViewCollection } from '@/lib/permissions';
-import { buildPdfHtml, pdfResponse, renderPdf } from '@/lib/pdf';
+import {
+  buildPdfHtml,
+  isPdfNotModified,
+  pdfCacheKey,
+  pdfResponse,
+  renderPdf,
+} from '@/lib/pdf';
 import { formatDate, requestOrigin } from '@/lib/utils';
 
 export const runtime = 'nodejs';
@@ -33,8 +38,24 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
 
   const docs =
     user.status === 'active' && !user.is_frozen
-      ? listDocsInCollection(id, user.id)
-      : listPublicDocsInCollection(id);
+      ? listFullDocsInCollection(id, user.id)
+      : listFullPublicDocsInCollection(id);
+  const origin = requestOrigin(request);
+  const etag = pdfCacheKey(
+    'collection',
+    collection.id,
+    collection.title,
+    collection.updated_at,
+    origin,
+    docs.map((doc) => `${doc.id}:${doc.updated_at}`).join(','),
+  );
+  if (isPdfNotModified(request, etag)) {
+    return new Response(null, {
+      status: 304,
+      headers: { ETag: `"${etag}"`, 'Cache-Control': 'private, max-age=300' },
+    });
+  }
+
   const ownerName = getUserById(collection.owner_id)?.name ?? '未知';
   const sections = docs.map((doc) => ({
     title: doc.title,
@@ -46,14 +67,14 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   const html = await buildPdfHtml({
     title: collection.title,
     subtitle: collection.description || '晴夏知识库文档集合集',
-    meta: `创建者：${ownerName} · ${docs.length} 篇文档 · 导出于 ${formatDate(sqlDate())}`,
+    meta: `创建者：${ownerName} · ${docs.length} 篇文档 · 更新于 ${formatDate(collection.updated_at)}`,
     icon: collection.icon,
-    origin: requestOrigin(request),
+    origin,
     sections,
     showCover: true,
     showToc: true,
   });
 
-  const pdf = await renderPdf(html, collection.title);
-  return pdfResponse(pdf, collection.title);
+  const pdf = await renderPdf(html, collection.title, etag);
+  return pdfResponse(pdf, collection.title, etag);
 }

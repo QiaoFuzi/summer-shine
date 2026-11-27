@@ -1,14 +1,15 @@
 import Link from 'next/link';
-import { Download, FileSearch, LibraryBig, Plus, X } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, FileSearch, LibraryBig, Plus, X } from 'lucide-react';
 import { CollectionImportButton } from '@/components/CollectionImportButton';
 import { DocCard } from '@/components/DocCard';
 import { VisibilityBadge } from '@/components/VisibilityBadge';
 import { requireUser } from '@/lib/auth';
 import {
+  DOC_PAGE_SIZE,
   isCircleMember,
   listAccessibleCollections,
-  listAccessibleDocs,
-  listPublicDocs,
+  queryAccessibleDocs,
+  queryPublicDocs,
 } from '@/lib/data';
 import { canEditCollection, VISIBILITIES } from '@/lib/permissions';
 import { searchTerms } from '@/lib/search';
@@ -24,9 +25,10 @@ const FILTERS = [
 export default async function DocumentsPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; filter?: string; collection?: string }>;
+  searchParams: Promise<{ q?: string; filter?: string; collection?: string; page?: string }>;
 }) {
-  const { q = '', filter = 'all', collection: collectionParam = '' } = await searchParams;
+  const { q = '', filter = 'all', collection: collectionParam = '', page: pageParam = '1' } =
+    await searchParams;
   const user = await requireUser();
   const approved = user.status === 'active' && !user.is_frozen;
 
@@ -37,27 +39,30 @@ export default async function DocumentsPage({
       ? collections.find((item) => item.id === requestedId) ?? null
       : null;
 
-  let docs = approved ? listAccessibleDocs(user.id) : listPublicDocs();
-  if (selectedCollection) docs = docs.filter((doc) => doc.collection_id === selectedCollection.id);
-
-  if (approved && filter === 'mine') docs = docs.filter((doc) => doc.owner_id === user.id);
-  if (approved && filter === 'circle') docs = docs.filter((doc) => doc.visibility.startsWith('circle'));
-  if (approved && filter === 'site') docs = docs.filter((doc) => doc.visibility.startsWith('site'));
-  if (approved && filter === 'private') docs = docs.filter((doc) => doc.visibility === 'private');
-
   const terms = approved ? searchTerms(q) : [];
-  if (terms.length) {
-    docs = docs.filter((doc) => {
-      const haystack = `${doc.title}\n${doc.content}`.toLowerCase();
-      return terms.every((term) => haystack.includes(term));
-    });
-  }
+  const requestedPage = Math.max(1, Number.parseInt(pageParam, 10) || 1);
+  const offset = (requestedPage - 1) * DOC_PAGE_SIZE;
+  const queryOptions = {
+    collectionId: selectedCollection?.id ?? null,
+    filter,
+    terms,
+    limit: DOC_PAGE_SIZE,
+    offset,
+  };
+  const result = approved
+    ? queryAccessibleDocs(user.id, queryOptions)
+    : queryPublicDocs({ collectionId: null, limit: DOC_PAGE_SIZE, offset });
+  const docs = result.docs;
+  const total = result.total;
+  const totalPages = Math.max(1, Math.ceil(total / DOC_PAGE_SIZE));
+  const currentPage = Math.min(requestedPage, totalPages);
 
-  const buildHref = (key: string, collectionId?: number | null) => {
+  const buildHref = (key: string, collectionId?: number | null, page = 1) => {
     const params = new URLSearchParams();
     if (q) params.set('q', q);
     if (collectionId) params.set('collection', String(collectionId));
     params.set('filter', key);
+    if (page > 1) params.set('page', String(page));
     return `/documents?${params.toString()}`;
   };
 
@@ -91,8 +96,8 @@ export default async function DocumentsPage({
               <h1 className="text-2xl font-extrabold tracking-tight text-ink-950">文档库</h1>
               <p className="mt-1.5 text-sm text-slate-500">
                 {approved
-                  ? `这里列出所有你有权限阅读的文档，共 ${docs.length} 篇。`
-                  : `这里列出全站公开文档，共 ${docs.length} 篇。`}
+                  ? `这里列出所有你有权限阅读的文档，共 ${total} 篇。`
+                  : `这里列出全站公开文档，共 ${total} 篇。`}
               </p>
             </div>
             {approved && (
@@ -133,7 +138,7 @@ export default async function DocumentsPage({
           {terms.length > 0 && (
             <div className="flex items-center gap-2 rounded-xl border border-sun-100 bg-sun-50/70 px-4 py-2.5 text-sm text-sun-800">
               <FileSearch className="h-4 w-4" />
-              搜索「{q}」找到 {docs.length} 条结果
+              搜索「{q}」找到 {total} 条结果
               <Link href={clearSearchHref} className="ml-auto flex items-center gap-1 text-xs font-semibold">
                 <X className="h-3.5 w-3.5" /> 清除
               </Link>
@@ -159,6 +164,28 @@ export default async function DocumentsPage({
                 </Link>
               )}
             </div>
+          )}
+
+          {totalPages > 1 && (
+            <nav className="flex items-center justify-center gap-3 pt-2" aria-label="文档分页">
+              <Link
+                href={buildHref(filter, selectedCollection?.id ?? null, currentPage - 1)}
+                aria-disabled={currentPage <= 1}
+                className={`btn-ghost py-2 ${currentPage <= 1 ? 'pointer-events-none opacity-40' : ''}`}
+              >
+                <ChevronLeft className="h-4 w-4" /> 上一页
+              </Link>
+              <span className="text-xs font-semibold text-slate-500">
+                第 {currentPage} / {totalPages} 页 · 共 {total} 篇
+              </span>
+              <Link
+                href={buildHref(filter, selectedCollection?.id ?? null, currentPage + 1)}
+                aria-disabled={currentPage >= totalPages}
+                className={`btn-ghost py-2 ${currentPage >= totalPages ? 'pointer-events-none opacity-40' : ''}`}
+              >
+                下一页 <ChevronRight className="h-4 w-4" />
+              </Link>
+            </nav>
           )}
         </div>
 

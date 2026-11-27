@@ -9,15 +9,7 @@ export async function GET(request: Request) {
   const blocked = inactiveUserResponse(user);
   if (blocked) return blocked;
   const query = new URL(request.url).searchParams.get('q')?.trim().toLowerCase() ?? '';
-  const all = listDiscoverCircles(user.id);
-  const circles = query
-    ? all.filter(
-        (circle) =>
-          circle.name.toLowerCase().includes(query) ||
-          circle.description.toLowerCase().includes(query) ||
-          circle.owner_name.toLowerCase().includes(query),
-      )
-    : all;
+  const circles = listDiscoverCircles(user.id, query);
   return Response.json({ circles });
 }
 

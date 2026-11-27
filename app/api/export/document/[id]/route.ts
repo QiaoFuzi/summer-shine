@@ -1,7 +1,13 @@
 import { getCurrentUser } from '@/lib/auth';
 import { getDoc, getUserById } from '@/lib/data';
 import { canViewDoc, getDocAccessContext } from '@/lib/doc-access';
-import { buildPdfHtml, pdfResponse, renderPdf } from '@/lib/pdf';
+import {
+  buildPdfHtml,
+  isPdfNotModified,
+  pdfCacheKey,
+  pdfResponse,
+  renderPdf,
+} from '@/lib/pdf';
 import { formatDate, requestOrigin } from '@/lib/utils';
 
 export const runtime = 'nodejs';
@@ -22,6 +28,14 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
   }
 
   const origin = requestOrigin(request);
+  const etag = pdfCacheKey('document', doc.id, doc.updated_at, doc.title, origin);
+  if (isPdfNotModified(request, etag)) {
+    return new Response(null, {
+      status: 304,
+      headers: { ETag: `"${etag}"`, 'Cache-Control': 'private, max-age=300' },
+    });
+  }
+
   const html = await buildPdfHtml({
     title: doc.title,
     subtitle: doc.collection_id ? collection?.title ?? '' : '',
@@ -40,6 +54,6 @@ export async function GET(request: Request, { params }: { params: Promise<{ id: 
     showToc: false,
   });
 
-  const pdf = await renderPdf(html, doc.title);
-  return pdfResponse(pdf, doc.title);
+  const pdf = await renderPdf(html, doc.title, etag);
+  return pdfResponse(pdf, doc.title, etag);
 }

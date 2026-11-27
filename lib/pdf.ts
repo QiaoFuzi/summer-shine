@@ -1,4 +1,5 @@
-import puppeteer from 'puppeteer-core';
+import { createHash } from 'node:crypto';
+import puppeteer, { type Browser, type Page } from 'puppeteer-core';
 import { markdownToHtml } from './markdown-html';
 import { embedImagesInHtml } from './pdf-images';
 
@@ -71,6 +72,94 @@ const STYLES = `
   .hljs-title, .hljs-name { color: #90cdf4; }
 `;
 
+const PDF_TEMPLATE_VERSION = 'pdf-v2';
+const PDF_CACHE_TTL_MS = 10 * 60 * 1000;
+const PDF_CACHE_LIMIT = 24;
+
+type PdfState = {
+  browserPromise?: Promise<Browser>;
+  queue: Promise<void>;
+  cache: Map<string, { pdf: Uint8Array; expiresAt: number }>;
+};
+
+const globalForPdf = globalThis as typeof globalThis & { __summerShinePdf?: PdfState };
+const pdfState: PdfState = globalForPdf.__summerShinePdf ?? {
+  queue: Promise.resolve(),
+  cache: new Map(),
+};
+globalForPdf.__summerShinePdf = pdfState;
+
+/** Stable cache key; bump PDF_TEMPLATE_VERSION whenever the template changes. */
+export function pdfCacheKey(...parts: (string | number | null | undefined)[]): string {
+  return createHash('sha256')
+    .update(PDF_TEMPLATE_VERSION, 'utf8')
+    .update('\0')
+    .update(parts.map((part) => String(part ?? '')).join('\0'), 'utf8')
+    .digest('hex');
+}
+
+export function isPdfNotModified(request: Request, etag: string): boolean {
+  const header = request.headers.get('if-none-match');
+  return header === `"${etag}"` || header === etag;
+}
+
+function readPdfCache(key: string): Uint8Array | null {
+  const hit = pdfState.cache.get(key);
+  if (!hit) return null;
+  if (hit.expiresAt <= Date.now()) {
+    pdfState.cache.delete(key);
+    return null;
+  }
+  // Refresh insertion order so the LRU eviction stays useful.
+  pdfState.cache.delete(key);
+  pdfState.cache.set(key, hit);
+  return hit.pdf;
+}
+
+function writePdfCache(key: string, pdf: Uint8Array) {
+  pdfState.cache.set(key, { pdf, expiresAt: Date.now() + PDF_CACHE_TTL_MS });
+  while (pdfState.cache.size > PDF_CACHE_LIMIT) {
+    const oldest = pdfState.cache.keys().next().value;
+    if (oldest === undefined) break;
+    pdfState.cache.delete(oldest);
+  }
+}
+
+async function getBrowser(): Promise<Browser> {
+  if (!pdfState.browserPromise || !(await pdfState.browserPromise).connected) {
+    pdfState.browserPromise = puppeteer
+      .launch({
+        executablePath: process.env.CHROME_PATH || '/usr/bin/chromium',
+        headless: true,
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
+      })
+      .catch((error: unknown) => {
+        pdfState.browserPromise = undefined;
+        throw error;
+      });
+  }
+  return pdfState.browserPromise;
+}
+
+/** One browser is shared; renders are serialized to keep memory bounded. */
+async function withPdfPage<T>(work: (page: Page) => Promise<T>): Promise<T> {
+  const run = pdfState.queue.then(async () => {
+    const browser = await getBrowser();
+    const page = await browser.newPage();
+    try {
+      page.setDefaultTimeout(20_000);
+      return await work(page);
+    } finally {
+      await page.close().catch(() => undefined);
+    }
+  });
+  pdfState.queue = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  return run;
+}
+
 export async function buildPdfHtml(input: {
   title: string;
   subtitle: string;
@@ -119,15 +208,16 @@ export async function buildPdfHtml(input: {
   return embedImagesInHtml(html);
 }
 
-export async function renderPdf(html: string, title: string): Promise<Uint8Array> {
-  const browser = await puppeteer.launch({
-    executablePath: process.env.CHROME_PATH || '/usr/bin/chromium',
-    headless: true,
-    args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
-  });
-  try {
-    const page = await browser.newPage();
-    await page.setContent(html, { waitUntil: 'load' });
+export async function renderPdf(
+  html: string,
+  title: string,
+  cacheKey = pdfCacheKey('html', html, title),
+): Promise<Uint8Array> {
+  const cached = readPdfCache(cacheKey);
+  if (cached) return cached;
+
+  const pdf = await withPdfPage(async (page) => {
+    await page.setContent(html, { waitUntil: 'load', timeout: 30_000 });
     // Inline data URLs must be decoded before Chromium lays out the pages.
     await page.evaluate(async () => {
       await Promise.all(
@@ -135,27 +225,31 @@ export async function renderPdf(html: string, title: string): Promise<Uint8Array
       );
     });
     await page.emulateMediaType('print');
-    const pdf = await page.pdf({
+    return page.pdf({
       format: 'A4',
       printBackground: true,
       displayHeaderFooter: true,
       headerTemplate: `<div style="font-size:8px;width:100%;padding:0 16mm;color:#94a3b8;display:flex;justify-content:space-between;font-family:sans-serif;"><span>晴夏知识库</span><span>${escapeHtml(title)}</span></div>`,
       footerTemplate: `<div style="font-size:8px;width:100%;padding:0 16mm;color:#94a3b8;display:flex;justify-content:space-between;font-family:sans-serif;"><span>Summer Shine Wiki</span><span>第 <span class="pageNumber"></span> / <span class="totalPages"></span> 页</span></div>`,
       margin: { top: '20mm', right: '16mm', bottom: '20mm', left: '16mm' },
+      timeout: 60_000,
     });
-    return pdf;
-  } finally {
-    await browser.close();
-  }
+  });
+
+  writePdfCache(cacheKey, pdf);
+  return pdf;
 }
 
-export function pdfResponse(pdf: Uint8Array, filename: string): Response {
+export function pdfResponse(pdf: Uint8Array, filename: string, etag?: string): Response {
   const safe = filename.replace(/[\\/\r\n\t]/g, '_').slice(0, 80) || 'document';
-  return new Response(new Uint8Array(pdf), {
-    headers: {
-      'Content-Type': 'application/pdf',
-      'Content-Disposition': `attachment; filename="wiki.pdf"; filename*=UTF-8''${encodeURIComponent(safe + '.pdf')}`,
-      'Cache-Control': 'no-store',
-    },
-  });
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/pdf',
+    'Content-Disposition': `attachment; filename="wiki.pdf"; filename*=UTF-8''${encodeURIComponent(safe + '.pdf')}`,
+    'Cache-Control': etag ? 'private, max-age=300' : 'no-store',
+  };
+  if (etag) {
+    headers.ETag = `"${etag}"`;
+    headers.Vary = 'Cookie';
+  }
+  return new Response(new Uint8Array(pdf), { headers });
 }

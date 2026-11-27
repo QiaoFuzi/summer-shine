@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, ChangeEvent } from 'react';
 import Link from 'next/link';
 import {
@@ -40,6 +40,8 @@ export function DocumentEditor({
   const toast = useToast();
   const [title, setTitle] = useState(doc.title);
   const [content, setContent] = useState(doc.content);
+  // Keep the textarea instant; parsing/rendering follows without blocking input.
+  const deferredContent = useDeferredValue(content);
   const [icon, setIcon] = useState(doc.icon);
   const [status, setStatus] = useState<SaveStatus>('saved');
   const [mobileTab, setMobileTab] = useState<'edit' | 'preview'>('edit');
@@ -58,6 +60,9 @@ export function DocumentEditor({
     editor: null,
     preview: null,
   });
+  const alignFrame = useRef<number | null>(null);
+  const blockCache = useRef<{ content: string; blocks: HTMLElement[] } | null>(null);
+  const dirty = useRef(false);
 
   function scrollRange(el: HTMLElement) {
     return Math.max(0, el.scrollHeight - el.clientHeight);
@@ -81,7 +86,7 @@ export function DocumentEditor({
     if (!editor || !preview || !editor.clientHeight || !preview.clientHeight) return;
     if (wasProgrammatic('editor', editor)) return;
     if (caretActive.current) {
-      alignPreviewToCaret();
+      scheduleAlign();
       return;
     }
     const range = scrollRange(editor);
@@ -98,12 +103,27 @@ export function DocumentEditor({
     setScroll('editor', editor, (range ? preview.scrollTop / range : 0) * scrollRange(editor));
   }
 
+  function scheduleAlign() {
+    if (alignFrame.current !== null) return;
+    alignFrame.current = requestAnimationFrame(() => {
+      alignFrame.current = null;
+      alignPreviewToCaret();
+    });
+  }
+
   function alignPreviewToCaret() {
     const editor = textareaRef.current;
     const preview = previewRef.current;
     if (!editor || !preview || !preview.clientHeight) return;
     const line = editor.value.slice(0, editor.selectionStart).split('\n').length;
-    const blocks = Array.from(preview.querySelectorAll<HTMLElement>('[data-source-line]'));
+    const cached = blockCache.current;
+    const blocks =
+      cached?.content === deferredContent
+        ? cached.blocks
+        : Array.from(preview.querySelectorAll<HTMLElement>('[data-source-line]'));
+    if (cached?.content !== deferredContent) {
+      blockCache.current = { content: deferredContent, blocks };
+    }
     if (!blocks.length) {
       setScroll('preview', preview, 0);
       return;
@@ -131,29 +151,55 @@ export function DocumentEditor({
     latest.current = { title, content, icon };
   }, [title, content, icon]);
 
-  const save = useCallback(async () => {
-    setStatus('saving');
-    try {
-      const response = await fetch(`/api/documents/${doc.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(latest.current),
-      });
-      if (!response.ok) throw new Error();
-      setStatus('saved');
-    } catch {
-      setStatus('error');
-      toast('保存失败，请检查网络后重试', 'error');
-    }
-  }, [doc.id, toast]);
+  useEffect(() => {
+    blockCache.current = null;
+    scheduleAlign();
+  }, [deferredContent]);
+
+  useEffect(
+    () => () => {
+      if (alignFrame.current !== null) cancelAnimationFrame(alignFrame.current);
+    },
+    [],
+  );
+
+  const persist = useCallback(
+    async (forceVersion: boolean, keepalive = false) => {
+      setStatus('saving');
+      try {
+        const response = await fetch(`/api/documents/${doc.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ...latest.current, forceVersion }),
+          keepalive,
+        });
+        if (!response.ok) throw new Error();
+        dirty.current = false;
+        setStatus('saved');
+      } catch {
+        setStatus('error');
+        toast('保存失败，请检查网络后重试', 'error');
+      }
+    },
+    [doc.id, toast],
+  );
+
+  const save = useCallback(() => persist(false), [persist]);
+  const saveSnapshot = useCallback(
+    (keepalive = false) => {
+      if (dirty.current) void persist(true, keepalive);
+    },
+    [persist],
+  );
 
   useEffect(() => {
     if (firstRender.current) {
       firstRender.current = false;
       return;
     }
+    dirty.current = true;
     setStatus('dirty');
-    const timer = setTimeout(save, 1200);
+    const timer = setTimeout(() => void save(), 1200);
     return () => clearTimeout(timer);
   }, [title, content, icon, save]);
 
@@ -161,12 +207,22 @@ export function DocumentEditor({
     const onKey = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
-        void save();
+        saveSnapshot();
       }
     };
+    const flush = () => saveSnapshot(true);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [save]);
+    window.addEventListener('pagehide', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pagehide', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [saveSnapshot]);
 
   function wrap(before: string, after: string, placeholder: string) {
     const el = textareaRef.current;
@@ -178,7 +234,7 @@ export function DocumentEditor({
     requestAnimationFrame(() => {
       el.focus();
       el.setSelectionRange(start + before.length, start + before.length + selected.length);
-      alignPreviewToCaret();
+      scheduleAlign();
     });
   }
 
@@ -191,7 +247,7 @@ export function DocumentEditor({
     requestAnimationFrame(() => {
       el.focus();
       el.setSelectionRange(start + prefix.length, start + prefix.length);
-      alignPreviewToCaret();
+      scheduleAlign();
     });
   }
 
@@ -224,7 +280,7 @@ export function DocumentEditor({
           el?.focus();
           const cursor = start + insertion.length;
           el?.setSelectionRange(cursor, cursor);
-          alignPreviewToCaret();
+          scheduleAlign();
         });
       }
       toast('图片已上传到服务器并插入文档');
@@ -295,7 +351,7 @@ export function DocumentEditor({
             {statusText}
           </span>
           <VersionHistory docId={doc.id} className="btn-ghost py-2" reloadOnRestore />
-          <button onClick={() => void save()} className="btn-ghost py-2" disabled={status === 'saving'}>
+          <button onClick={() => saveSnapshot()} className="btn-ghost py-2" disabled={status === 'saving'}>
             <Save className="h-4 w-4" /> 保存
           </button>
           {canManage && (
@@ -404,19 +460,19 @@ export function DocumentEditor({
               value={content}
               onChange={(event) => {
                 setContent(event.target.value);
-                requestAnimationFrame(alignPreviewToCaret);
+                scheduleAlign();
               }}
               onFocus={() => {
                 caretActive.current = true;
-                alignPreviewToCaret();
+                scheduleAlign();
               }}
               onBlur={() => {
                 caretActive.current = false;
               }}
               onScroll={syncFromEditor}
-              onSelect={alignPreviewToCaret}
-              onKeyUp={alignPreviewToCaret}
-              onClick={alignPreviewToCaret}
+              onSelect={scheduleAlign}
+              onKeyUp={scheduleAlign}
+              onClick={scheduleAlign}
               onPaste={handlePaste}
               placeholder={'从这里开始写…\n\n# 标题\n写下你的想法，支持 **加粗**、列表、代码和表格。\n直接粘贴截图即可上传到服务器。'}
               spellCheck={false}
@@ -425,15 +481,15 @@ export function DocumentEditor({
           </div>
           <div className={`${mobileTab === 'edit' ? 'hidden lg:block' : ''} bg-white`}>
             <div className="px-6 py-2 text-[0.625rem] font-bold uppercase tracking-[0.15em] text-slate-400">
-              实时预览
+              {deferredContent === content ? '实时预览' : '预览同步中…'}
             </div>
             <div
               ref={previewRef}
               onScroll={syncFromPreview}
               className="thin-scroll h-[min(68vh,720px)] overflow-y-auto px-6 pb-10"
             >
-              {content.trim() ? (
-                <MarkdownView content={content} />
+              {deferredContent.trim() ? (
+                <MarkdownView content={deferredContent} />
               ) : (
                 <p className="pt-10 text-center text-sm text-slate-300">预览会显示在这里</p>
               )}

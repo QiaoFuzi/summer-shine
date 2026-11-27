@@ -29,7 +29,7 @@ export async function POST(request: Request, { params }: Params) {
     return Response.json({ error: '密码长度需在 8–128 位之间' }, { status: 400 });
   }
 
-  if (!setUserPassword(targetId, hashPassword(password))) {
+  if (!setUserPassword(targetId, await hashPassword(password))) {
     return Response.json({ error: '重置失败，请重试' }, { status: 400 });
   }
   logActivity(

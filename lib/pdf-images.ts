@@ -15,16 +15,44 @@ const MAX_REMOTE_BYTES = 12 * 1024 * 1024;
  * A headless print pass has no session and no reliable network access, so
  * relative upload links would otherwise render as broken images.
  */
+const FETCH_CONCURRENCY = 4;
+
+async function mapConcurrent<T, R>(
+  items: T[],
+  work: (item: T) => Promise<R>,
+  limit: number,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let cursor = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor++;
+      results[index] = await work(items[index]);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
 export async function embedImagesInHtml(html: string): Promise<string> {
   const tags = Array.from(html.matchAll(/<img\b[^>]*>/g)).map((match) => match[0]);
+  const resolved = new Map<string, string | null>();
+  const embedded = await mapConcurrent(
+    tags,
+    async (tag) => {
+      const srcMatch = /\bsrc="([^"]*)"/.exec(tag);
+      if (!srcMatch) return null;
+      const source = srcMatch[1].replace(/&amp;/g, '&');
+      if (!resolved.has(source)) resolved.set(source, await toDataUrl(source));
+      const dataUrl = resolved.get(source);
+      return dataUrl ? { tag, srcAttribute: srcMatch[0], dataUrl } : null;
+    },
+    FETCH_CONCURRENCY,
+  );
+
   let result = html;
-  for (const tag of tags) {
-    const srcMatch = /\bsrc="([^"]*)"/.exec(tag);
-    if (!srcMatch) continue;
-    const source = srcMatch[1].replace(/&amp;/g, '&');
-    const dataUrl = await toDataUrl(source);
-    if (!dataUrl) continue;
-    result = result.replace(tag, tag.replace(srcMatch[0], `src="${dataUrl}"`));
+  for (const item of embedded) {
+    if (item) result = result.replace(item.tag, item.tag.replace(item.srcAttribute, `src="${item.dataUrl}"`));
   }
   return result;
 }

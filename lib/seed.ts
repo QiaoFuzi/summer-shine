@@ -1,5 +1,6 @@
 import type Database from 'better-sqlite3';
 import bcrypt from 'bcryptjs';
+import { stripMarkdown } from './search';
 
 const SYSTEM_LIBRARY_KEY = 'system-guide-library-v1';
 
@@ -298,11 +299,21 @@ export function seedSystemLibrary(db: Database.Database) {
   );
 
   const insertDoc = db.prepare(
-    `INSERT INTO documents (owner_id, circle_id, collection_id, title, content, icon, visibility)
-     VALUES (?, NULL, ?, ?, ?, ?, 'site_view')`,
+    `INSERT INTO documents (owner_id, circle_id, collection_id, title, content, summary, icon, visibility)
+     VALUES (?, NULL, ?, ?, ?, ?, ?, 'site_view')`,
   );
-  insertDoc.run(admin.id, collectionId, USAGE_DOC.title, USAGE_DOC.content, USAGE_DOC.icon);
-  insertDoc.run(admin.id, collectionId, MARKDOWN_DOC.title, MARKDOWN_DOC.content, MARKDOWN_DOC.icon);
+  const insertGuide = (doc: { title: string; content: string; icon: string }) => {
+    insertDoc.run(
+      admin.id,
+      collectionId,
+      doc.title,
+      doc.content,
+      stripMarkdown(doc.content).slice(0, 300),
+      doc.icon,
+    );
+  };
+  insertGuide(USAGE_DOC);
+  insertGuide(MARKDOWN_DOC);
 }
 
 /**

@@ -61,6 +61,8 @@ export interface Doc {
   collection_id: number | null;
   title: string;
   content: string;
+  /** Plain-text excerpt used by list/search pages; never contains Markdown syntax. */
+  summary: string;
   icon: string;
   visibility: Visibility;
   /** 1 = locked; nobody can edit until the owner or a system administrator unlocks it. */
@@ -71,13 +73,20 @@ export interface Doc {
   updated_at: string;
 }
 
-export interface DocWithMeta extends Doc {
+/** Lightweight row for list pages: content is omitted unless explicitly requested. */
+export interface DocListItem extends Omit<Doc, 'content'> {
+  content?: string;
+  search_excerpt?: string;
   owner_name: string;
   owner_color: string;
   circle_name: string | null;
   collection_title: string | null;
   share_count: number;
   view_count: number;
+}
+
+export interface DocWithMeta extends DocListItem {
+  content: string;
 }
 
 export interface DocVersion {

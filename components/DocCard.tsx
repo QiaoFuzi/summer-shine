@@ -5,25 +5,24 @@ import { HighlightText } from './HighlightText';
 import { VisibilityBadge } from './VisibilityBadge';
 import { buildSearchExcerpt } from '@/lib/search';
 import { timeAgo } from '@/lib/utils';
-import type { DocWithMeta } from '@/lib/types';
+import type { DocListItem } from '@/lib/types';
 
-function excerpt(content: string) {
-  const text = content
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/[#*`>|_~\[\]()!-]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return text.slice(0, 96) || '这篇文档还没有内容，点进去写下第一句话吧。';
+/** `summary` is precomputed at write time; FTS results may carry a better snippet. */
+function excerpt(text: string) {
+  return text.slice(0, 96).trim() || '这篇文档还没有内容，点进去写下第一句话吧。';
 }
 
 export function DocCard({
   doc,
   terms = [],
 }: {
-  doc: DocWithMeta;
+  doc: DocListItem;
   terms?: string[];
 }) {
-  const summary = terms.length ? buildSearchExcerpt(doc.content, terms) : excerpt(doc.content);
+  const summary =
+    terms.length > 0
+      ? doc.search_excerpt ?? buildSearchExcerpt(doc.summary, terms)
+      : excerpt(doc.summary);
   return (
     <Link
       href={`/documents/${doc.id}`}
