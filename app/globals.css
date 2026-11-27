@@ -1,0 +1,279 @@
+@import "tailwindcss";
+@plugin "@tailwindcss/typography";
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+
+  --color-paper: #faf9f7;
+  --color-ink-950: #0b1220;
+  --color-ink-900: #111a2e;
+  --color-ink-800: #1b2942;
+  --color-ink-700: #2f3e56;
+
+  --color-sun-50: #fff8ed;
+  --color-sun-100: #ffedd0;
+  --color-sun-200: #ffd89b;
+  --color-sun-300: #ffbe63;
+  --color-sun-400: #ffa733;
+  --color-sun-500: #f97316;
+  --color-sun-600: #ea580c;
+  --color-sun-700: #c2410c;
+}
+
+:root {
+  color-scheme: light;
+  --wiki-font-scale: 1;
+  --wiki-font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-sans: var(--wiki-font-family);
+}
+
+html {
+  /* Personal preference: 50%–200%, in 10% steps. All rem-based UI scales with it. */
+  font-size: calc(16px * var(--wiki-font-scale));
+}
+
+html,
+body {
+  min-height: 100%;
+}
+
+body {
+  background-color: var(--color-paper);
+  color: var(--color-ink-900);
+  font-family: var(--wiki-font-family);
+  -webkit-font-smoothing: antialiased;
+}
+
+code,
+pre,
+kbd,
+samp {
+  font-family: "JetBrains Mono", ui-monospace, "SFMono-Regular", Consolas, monospace;
+}
+
+::selection {
+  background: var(--color-sun-200);
+  color: var(--color-ink-950);
+}
+
+@layer components {
+  .card {
+    @apply rounded-2xl border border-slate-200/80 bg-white shadow-[0_1px_3px_rgba(15,23,42,0.04)];
+  }
+
+  .btn,
+  .btn-primary,
+  .btn-ghost,
+  .btn-subtle,
+  .btn-danger {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-sun-400 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50;
+  }
+
+  .btn-primary {
+    @apply bg-sun-500 text-white shadow-sm hover:bg-sun-600 active:scale-[0.98];
+  }
+
+  .btn-ghost {
+    @apply border border-slate-200 bg-white text-ink-700 hover:border-slate-300 hover:bg-slate-50;
+  }
+
+  .btn-subtle {
+    @apply bg-slate-100 text-ink-700 hover:bg-slate-200;
+  }
+
+  .btn-danger {
+    @apply border border-rose-200 bg-white text-rose-600 hover:bg-rose-50;
+  }
+
+  .input {
+    @apply w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-ink-900 outline-none transition placeholder:text-slate-400 focus:border-sun-400 focus:ring-2 focus:ring-sun-100;
+  }
+
+  .label {
+    @apply mb-1.5 block text-xs font-semibold tracking-wide text-ink-700;
+  }
+
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset;
+  }
+
+  .section-title {
+    @apply text-sm font-bold tracking-wide text-ink-800;
+  }
+}
+
+/* ------------------------------ markdown ------------------------------ */
+.prose-wiki {
+  @apply prose prose-slate max-w-none;
+  line-height: 1.8;
+  color: #334155;
+}
+.prose-wiki h1,
+.prose-wiki h2,
+.prose-wiki h3,
+.prose-wiki h4 {
+  color: var(--color-ink-950);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  scroll-margin-top: 90px;
+}
+.prose-wiki h1 {
+  font-size: 2rem;
+  margin-bottom: 1.25rem;
+}
+.prose-wiki h2 {
+  font-size: 1.4rem;
+  margin-top: 2.5rem;
+  padding-bottom: 0.5rem;
+  border-bottom: 1px solid #e2e8f0;
+}
+.prose-wiki h3 {
+  font-size: 1.12rem;
+  margin-top: 1.8rem;
+}
+.prose-wiki a {
+  color: var(--color-sun-600);
+  text-decoration: none;
+  border-bottom: 1px solid var(--color-sun-200);
+}
+.prose-wiki a:hover {
+  border-bottom-color: var(--color-sun-500);
+}
+.prose-wiki strong {
+  color: var(--color-ink-950);
+}
+.prose-wiki blockquote {
+  border-left: 3px solid var(--color-sun-400);
+  background: var(--color-sun-50);
+  border-radius: 0 0.75rem 0.75rem 0;
+  padding: 0.75rem 1.25rem;
+  color: #7c4a1e;
+  font-style: normal;
+}
+.prose-wiki blockquote p {
+  margin: 0;
+}
+.prose-wiki :not(pre) > code {
+  background: #fff1e4;
+  color: #b45309;
+  border-radius: 0.35rem;
+  padding: 0.15em 0.35em;
+  font-size: 0.9em;
+  font-weight: 500;
+}
+.prose-wiki :not(pre) > code::before,
+.prose-wiki :not(pre) > code::after {
+  content: '';
+}
+.prose-wiki pre {
+  background: #111a2e;
+  border-radius: 0.9rem;
+  padding: 1.1rem 1.25rem;
+  overflow-x: auto;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.06);
+}
+.prose-wiki pre code {
+  background: transparent;
+  color: #e2e8f0;
+  padding: 0;
+  font-size: 0.85rem;
+}
+.prose-wiki table {
+  font-size: 0.9rem;
+  border-radius: 0.75rem;
+  overflow: hidden;
+}
+.prose-wiki th {
+  background: #f8fafc;
+  color: var(--color-ink-900);
+}
+.prose-wiki hr {
+  border-color: #e2e8f0;
+  margin: 2.5rem 0;
+}
+.prose-wiki img {
+  border-radius: 0.9rem;
+}
+.prose-wiki input[type='checkbox'] {
+  accent-color: var(--color-sun-500);
+}
+
+/* lightweight highlight.js palette */
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-literal,
+.hljs-type {
+  color: #ffb86c;
+}
+.hljs-string,
+.hljs-attr,
+.hljs-template-tag {
+  color: #9ae6b4;
+}
+.hljs-number,
+.hljs-symbol,
+.hljs-built_in {
+  color: #f6ad55;
+}
+.hljs-comment,
+.hljs-quote {
+  color: #7d8ba3;
+  font-style: italic;
+}
+.hljs-title,
+.hljs-function .hljs-title,
+.hljs-name {
+  color: #90cdf4;
+}
+.hljs-variable,
+.hljs-params {
+  color: #e2e8f0;
+}
+
+/* ------------------------------- extras -------------------------------- */
+.thin-scroll::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background: #d8dce4;
+  border-radius: 999px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.rise-in {
+  animation: rise-in 0.35s ease-out both;
+}
+
+@keyframes toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+.toast-in {
+  animation: toast-in 0.22s ease-out both;
+}
+
+.gradient-hero {
+  background:
+    radial-gradient(900px 300px at 12% -10%, rgba(249, 115, 22, 0.18), transparent 65%),
+    radial-gradient(700px 260px at 90% 0%, rgba(14, 165, 233, 0.12), transparent 60%),
+    linear-gradient(135deg, #ffffff, #fffaf3);
+}
